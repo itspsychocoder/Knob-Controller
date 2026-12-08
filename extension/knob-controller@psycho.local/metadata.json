@@ -1,0 +1,7 @@
+{
+  "uuid": "knob-controller@psycho.local",
+  "name": "LF82R3 Knob Controller",
+  "description": "Control the LF82R3 keyboard rotary knob from GNOME Quick Settings.",
+  "shell-version": ["50"],
+  "version": 2
+}

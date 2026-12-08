@@ -1,0 +1,30 @@
+[Unit]
+Description=LF82R3 Keyboard Knob Controller
+Documentation=file://%h/knob-controller/README.md
+# Start/stop together with the GNOME session.
+PartOf=graphical-session.target
+After=graphical-session.target
+# The controller waits for the keyboard itself, so restarts are only for
+# real crashes; cap them so a persistent fault cannot loop forever.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# READY=1 once /dev/uinput is open; STATUS= reports device state.
+Type=notify
+ExecStart=/usr/bin/python3 %h/knob-controller/listener.py
+Environment=PYTHONUNBUFFERED=1
+# Seconds without rotation before the window switcher commits (synthetic
+# Alt released). Clicking the knob commits immediately. 0 = click only.
+Environment=KNOB_SWITCHER_TIMEOUT=1
+Restart=on-failure
+RestartSec=3
+# Exit code 78 = /dev/uinput not accessible (configuration problem):
+# restarting will not help, so don't.
+RestartPreventExitStatus=78
+# SIGTERM lets the controller release keys and ungrab the knob cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

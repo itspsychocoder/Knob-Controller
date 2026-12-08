@@ -1,0 +1,5 @@
+# Restrict access to this specific LF82R3 keyboard
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="010c", GROUP="knobctl", MODE="0660"
+
+# Virtual keyboard access
+KERNEL=="uinput", GROUP="knobctl", MODE="0660"
