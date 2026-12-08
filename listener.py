@@ -69,19 +69,35 @@ except ImportError:  # pragma: no cover - depends on the system
 log = logging.getLogger("knob-controller")
 
 # --------------------------------------------------------------------------
-# Configuration
+# Configuration: ADAPT THIS BLOCK FOR ANOTHER KEYBOARD
+# (see "Using a different keyboard" in README.md; find the values with
+#  `python3 identify.py`).  Also update the IDs in udev/70-lf82r3-knob.rules.
 # --------------------------------------------------------------------------
 
+# USB vendor / product ID of the keyboard (lsusb shows "ID 258a:010c").
 USB_VENDOR = 0x258A
 USB_PRODUCT = 0x010C
 
+# Exact name of the input interface the knob sends its events on.  This one
+# is GRABBED (its events no longer reach the desktop while the service runs).
 KNOB_NAME = "BY Tech Gaming Keyboard Consumer Control"
+
+# Exact name of the interface that sends the keyboard's Alt keys.  It is only
+# read, never grabbed.  If several interfaces share this name, the one that
+# has Alt keys is chosen automatically.
 KEYBOARD_NAME = "BY Tech Gaming Keyboard"
-VIRTUAL_NAME = "LF82R3 Knob Controller virtual keyboard"
+
+# Key codes the knob sends.
+KNOB_CLOCKWISE = ecodes.KEY_VOLUMEUP
+KNOB_COUNTERCLOCKWISE = ecodes.KEY_VOLUMEDOWN
+KNOB_CLICK = ecodes.KEY_MUTE
+
+# --------------------------------------------------------------------------
+
+VIRTUAL_NAME = "Knob Controller virtual keyboard"
 
 ALT_KEYS = frozenset({ecodes.KEY_LEFTALT, ecodes.KEY_RIGHTALT})
-KNOB_KEYS = frozenset({ecodes.KEY_VOLUMEUP, ecodes.KEY_VOLUMEDOWN,
-                       ecodes.KEY_MUTE})
+KNOB_KEYS = frozenset({KNOB_CLOCKWISE, KNOB_COUNTERCLOCKWISE, KNOB_CLICK})
 
 ROLE_KNOB = "knob"
 ROLE_KEYBOARD = "keyboard"
@@ -504,11 +520,11 @@ class Controller:
     def handle_knob(self, code, value):
         if value != 1:          # act on press only; ignore release/repeat
             return
-        if code == ecodes.KEY_VOLUMEUP:
+        if code == KNOB_CLOCKWISE:
             direction = "RIGHT"
-        elif code == ecodes.KEY_VOLUMEDOWN:
+        elif code == KNOB_COUNTERCLOCKWISE:
             direction = "LEFT"
-        elif code == ecodes.KEY_MUTE:
+        elif code == KNOB_CLICK:
             self.close_switcher("knob click")
             return
         else:
