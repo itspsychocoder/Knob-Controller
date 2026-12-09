@@ -89,15 +89,15 @@ class World:
     def plug(self, active_alt=()):
         self.nodes = {
             "/dev/input/event20": (ROLE_KNOB, lambda: FakeDevice(
-                "/dev/input/event20", listener.KNOB_NAME,
+                "/dev/input/event20", listener.DEVICES[0]["knob"],
                 [e.KEY_VOLUMEUP, e.KEY_VOLUMEDOWN, e.KEY_MUTE])),
             "/dev/input/event18": (ROLE_KEYBOARD, lambda: FakeDevice(
-                "/dev/input/event18", listener.KEYBOARD_NAME,
+                "/dev/input/event18", listener.DEVICES[0]["keyboard"],
                 [e.KEY_A, e.KEY_LEFTALT, e.KEY_RIGHTALT, e.KEY_VOLUMEUP],
                 active_alt)),
             # Second interface with the same name but no Alt keys.
             "/dev/input/event21": (ROLE_KEYBOARD, lambda: FakeDevice(
-                "/dev/input/event21", listener.KEYBOARD_NAME, [e.KEY_A])),
+                "/dev/input/event21", listener.DEVICES[0]["keyboard"], [e.KEY_A])),
         }
 
     def unplug(self):
@@ -125,6 +125,7 @@ class ControllerTest(unittest.TestCase):
         self.c = Controller(self.kb, opener=self.world.open,
                             discover=self.world.discover,
                             clock=lambda: self.world.time, switcher_timeout=15)
+        self.c.poll_always = False       # behave as if pyudev is installed
 
     def tearDown(self):
         listener._node_identity = self._orig_ident
@@ -146,6 +147,7 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(self.c.complete)
         self.assertEqual(self.c._status, "Keyboard disconnected")
         self.assertEqual(self.c.next_timeout(), listener.RESCAN_INTERVAL)
+        self.c.poll_always = False
 
     def test_attach_picks_alt_interface_and_grabs_only_knob(self):
         self.world.plug()
@@ -154,7 +156,50 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(list(self.c.keyboards), ["/dev/input/event18"])
         self.assertTrue(self.c.knob.grabbed)
         self.assertFalse(self.c.keyboards["/dev/input/event18"].grabbed)
+        self.c.poll_always = False                  # pyudev present
         self.assertIsNone(self.c.next_timeout())   # nothing to poll for
+
+    def test_dongle_and_cable_both_grabbed(self):
+        self.world.plug()
+        dongle = listener.DEVICES[1]
+        self.world.nodes["/dev/input/event30"] = (ROLE_KNOB, lambda: FakeDevice(
+            "/dev/input/event30", dongle["knob"],
+            [e.KEY_VOLUMEUP, e.KEY_VOLUMEDOWN, e.KEY_MUTE]))
+        self.c.scan()
+        self.assertEqual(sorted(self.c.knobs), ["/dev/input/event20", "/dev/input/event30"])
+        self.assertTrue(all(k.grabbed for k in self.c.knobs.values()))
+        # Unplugging one connection keeps the other working.
+        gone = self.c.knobs["/dev/input/event20"]
+        gone.error = errno.ENODEV
+        self.c.read_device(gone)
+        self.assertEqual(list(self.c.knobs), ["/dev/input/event30"])
+        self.c.handle_knob(e.KEY_VOLUMEUP, 1)
+        self.assertTrue(self.c.switcher_active)
+
+    def test_unknown_name_rejected(self):
+        self.world.nodes = {"/dev/input/event5": (ROLE_KNOB, lambda: FakeDevice(
+            "/dev/input/event5", "Some Other Consumer Control",
+            [e.KEY_VOLUMEUP, e.KEY_VOLUMEDOWN, e.KEY_MUTE]))}
+        self.c.scan()
+        self.assertEqual(self.c.knobs, {})
+
+    def test_without_pyudev_keeps_rescanning_when_complete(self):
+        self.world.plug()
+        self.c.poll_always = True
+        self.c.scan()
+        self.assertTrue(self.c.complete)
+        self.assertEqual(self.c.next_timeout(), listener.RESCAN_INTERVAL)
+
+    def test_permission_denied_status(self):
+        self.world.plug()
+        def denied(path):
+            raise PermissionError(errno.EACCES, "denied")
+        self.c._opener = denied
+        self.c.scan()
+        self.assertEqual(self.c._status, "No permission: install the udev rule")
+        self.c._opener = self.world.open
+        self.c.scan()
+        self.assertEqual(self.c._status, "Active")
 
     def test_rejected_interface_not_reopened(self):
         self.world.plug()

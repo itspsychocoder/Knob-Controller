@@ -21,14 +21,16 @@ Architecture
   VOLUMEUP / VOLUMEDOWN / MUTE events are swallowed and translated.  The main
   keyboard interface is only *read* (never grabbed) to track physical Alt.
   Laptop keyboard and every other device are never opened at all.
-* Interfaces are found through sysfs (vendor 258a, product 010c, exact name)
-  and then confirmed by capabilities.  No /dev/input/eventN path is
-  hard-coded.  Two interfaces share the main keyboard name; the one that has
-  KEY_LEFTALT/KEY_RIGHTALT is used.
+* Interfaces are found through sysfs (USB ID + exact name, from the DEVICES
+  list: USB cable 258a:010c and 2.4 GHz dongle 3554:fa09) and then confirmed
+  by capabilities.  No /dev/input/eventN path is hard-coded.  Two interfaces
+  share the main keyboard name; the one that has KEY_LEFTALT/KEY_RIGHTALT is
+  used.  If several connections are present at once (dongle plugged in while
+  the cable is used), every knob interface is grabbed.
 * Hot-plug: the process never exits because the keyboard is missing.  It
   waits, re-scanning when udev reports a change (if python3-pyudev is
-  installed) or every RESCAN_INTERVAL seconds while something is missing
-  (cheap sysfs reads, no device is opened unless it matches).  A read error
+  installed) or every RESCAN_INTERVAL seconds otherwise (cheap sysfs
+  reads, no device is opened unless it matches).  A read error
   (ENODEV on unplug, EBADF, ...) detaches only that interface.  Knob and
   keyboard interfaces are attached independently, so partial availability
   works (knob without Alt tracking degrades to window switching only).
@@ -71,21 +73,26 @@ log = logging.getLogger("knob-controller")
 # --------------------------------------------------------------------------
 # Configuration: ADAPT THIS BLOCK FOR ANOTHER KEYBOARD
 # (see "Using a different keyboard" in README.md; find the values with
-#  `python3 identify.py`).  Also update the IDs in udev/70-lf82r3-knob.rules.
+#  `python3 identify.py`).  Also add the IDs to udev/70-lf82r3-knob.rules.
 # --------------------------------------------------------------------------
 
-# USB vendor / product ID of the keyboard (lsusb shows "ID 258a:010c").
-USB_VENDOR = 0x258A
-USB_PRODUCT = 0x010C
-
-# Exact name of the input interface the knob sends its events on.  This one
-# is GRABBED (its events no longer reach the desktop while the service runs).
-KNOB_NAME = "BY Tech Gaming Keyboard Consumer Control"
-
-# Exact name of the interface that sends the keyboard's Alt keys.  It is only
-# read, never grabbed.  If several interfaces share this name, the one that
-# has Alt keys is chosen automatically.
-KEYBOARD_NAME = "BY Tech Gaming Keyboard"
+# One entry per way the keyboard can be connected (cable, 2.4 GHz dongle, ...).
+# Each one is used automatically when it is present; several at once is fine.
+#   vendor, product: USB ID (lsusb shows "ID 258a:010c")
+#   knob:     exact name of the interface the knob sends its events on.  It
+#             is GRABBED: its events no longer reach the desktop while the
+#             service runs.
+#   keyboard: exact name of the interface that sends the Alt keys.  Only
+#             read, never grabbed.  If several interfaces share this name,
+#             the ones that have Alt keys are used.
+DEVICES = [
+    dict(label="LF82R3 USB cable", vendor=0x258A, product=0x010C,
+         knob="BY Tech Gaming Keyboard Consumer Control",
+         keyboard="BY Tech Gaming Keyboard"),
+    dict(label="LF82R3 2.4 GHz dongle", vendor=0x3554, product=0xFA09,
+         knob="CX 2.4G Wireless Receiver Consumer Control",
+         keyboard="CX 2.4G Wireless Receiver"),
+]
 
 # Key codes the knob sends.
 KNOB_CLOCKWISE = ecodes.KEY_VOLUMEUP
@@ -95,6 +102,9 @@ KNOB_CLICK = ecodes.KEY_MUTE
 # --------------------------------------------------------------------------
 
 VIRTUAL_NAME = "Knob Controller virtual keyboard"
+
+KNOB_NAMES = frozenset(d["knob"] for d in DEVICES)
+KEYBOARD_NAMES = frozenset(d["keyboard"] for d in DEVICES)
 
 ALT_KEYS = frozenset({ecodes.KEY_LEFTALT, ecodes.KEY_RIGHTALT})
 KNOB_KEYS = frozenset({KNOB_CLOCKWISE, KNOB_COUNTERCLOCKWISE, KNOB_CLICK})
@@ -196,7 +206,7 @@ def _read_sysfs(path):
 
 
 def discover_interfaces():
-    """Return [(role, devnode)] for LF82R3 interfaces currently in sysfs.
+    """Return [(role, devnode)] for configured interfaces now in sysfs.
 
     Only sysfs is read here; nothing is opened.  The role is a candidate and
     is confirmed by capabilities in Controller._open().
@@ -216,13 +226,14 @@ def discover_interfaces():
             product = int(_read_sysfs(os.path.join(base, "id/product")) or "", 16)
         except ValueError:
             continue
-        if (vendor, product) != (USB_VENDOR, USB_PRODUCT):
-            continue
         name = _read_sysfs(os.path.join(base, "name"))
-        if name == KNOB_NAME:
-            found.append((ROLE_KNOB, "/dev/input/" + entry))
-        elif name == KEYBOARD_NAME:
-            found.append((ROLE_KEYBOARD, "/dev/input/" + entry))
+        for profile in DEVICES:
+            if (vendor, product) != (profile["vendor"], profile["product"]):
+                continue
+            if name == profile["knob"]:
+                found.append((ROLE_KNOB, "/dev/input/" + entry))
+            elif name == profile["keyboard"]:
+                found.append((ROLE_KEYBOARD, "/dev/input/" + entry))
     return sorted(found)
 
 
@@ -241,8 +252,8 @@ class UdevWatcher:
     def __init__(self):
         self._monitor = None
         if pyudev is None:
-            log.info("python3-pyudev not installed; polling every %.0fs "
-                     "while the keyboard is missing", RESCAN_INTERVAL)
+            log.info("python3-pyudev not installed; re-scanning sysfs "
+                     "every %.0fs", RESCAN_INTERVAL)
             return
         try:
             monitor = pyudev.Monitor.from_netlink(pyudev.Context())
@@ -294,7 +305,7 @@ class Controller:
         self._clock = clock
         self._switcher_timeout = switcher_timeout
 
-        self.knob = None                 # grabbed Consumer Control device
+        self.knobs = {}                  # path -> grabbed knob InputDevice
         self.keyboards = {}              # path -> InputDevice (read only)
         self.alt_down = {}               # path -> set of physical Alt codes
         self.switcher_active = False
@@ -302,9 +313,14 @@ class Controller:
 
         self._rejected = set()           # node identities that did not match
         self._warned = set()             # one-time warnings
+        self._denied = set()             # paths we lacked permission for
         self._next_scan = 0.0
         self._status = None
         self._stopping = False
+        # Without udev notifications, keep re-scanning even when complete so
+        # a second connection (e.g. cable while the dongle is plugged in)
+        # is grabbed too.  run() turns this off when pyudev is available.
+        self.poll_always = True
 
     # -- state helpers -----------------------------------------------------
 
@@ -313,17 +329,20 @@ class Controller:
         return any(self.alt_down.values())
 
     @property
+    def knob(self):
+        """First attached knob (or None); convenience for status/tests."""
+        return next(iter(self.knobs.values()), None)
+
+    @property
     def complete(self):
-        return self.knob is not None and bool(self.keyboards)
+        return bool(self.knobs) and bool(self.keyboards)
 
     def devices(self):
-        devs = list(self.keyboards.items())
-        if self.knob is not None:
-            devs.append((self.knob.path, self.knob))
-        return devs
+        return list(self.keyboards.items()) + list(self.knobs.items())
 
     def role_of(self, device):
-        return ROLE_KNOB if device is self.knob else ROLE_KEYBOARD
+        return (ROLE_KNOB if self.knobs.get(device.path) is device
+                else ROLE_KEYBOARD)
 
     def _warn_once(self, key, msg, *args):
         if key not in self._warned:
@@ -335,8 +354,10 @@ class Controller:
             return
         if self.complete:
             status = "Active"
-        elif self.knob is not None:
+        elif self.knobs:
             status = "Active (Alt key not detected)"
+        elif self._denied:
+            status = "No permission: install the udev rule"
         elif self.keyboards:
             status = "Knob interface unavailable"
         else:
@@ -357,6 +378,7 @@ class Controller:
             dev = self._opener(path)
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EPERM):
+                self._denied.add(path)
                 # Usually a race with udev applying the knobctl group; retry
                 # quietly, but tell the user once in case the rule is broken.
                 self._warn_once(("perm", path),
@@ -374,8 +396,8 @@ class Controller:
             self._safe_close(dev)
             return None
 
-        expected = KNOB_NAME if role == ROLE_KNOB else KEYBOARD_NAME
-        if name != expected or not REQUIRED_KEYS[role] <= keys:
+        expected = KNOB_NAMES if role == ROLE_KNOB else KEYBOARD_NAMES
+        if name not in expected or not REQUIRED_KEYS[role] <= keys:
             # e.g. the second "BY Tech Gaming Keyboard" without Alt keys.
             self._rejected.add(ident)
             self._safe_close(dev)
@@ -383,14 +405,13 @@ class Controller:
         return dev
 
     def scan(self):
-        """Attach any LF82R3 interface that is present but not attached."""
+        """Attach every configured interface that is present but not attached."""
         self._next_scan = self._clock() + RESCAN_INTERVAL
         attached_paths = {path for path, _ in self.devices()}
+        self._denied.clear()
 
         for role, path in self._discover():
             if path in attached_paths:
-                continue
-            if role == ROLE_KNOB and self.knob is not None:
                 continue
             dev = self._open(role, path)
             if dev is None:
@@ -413,7 +434,7 @@ class Controller:
             self._safe_close(dev)
             return
         self._warned = {w for w in self._warned if w[1] != dev.path}
-        self.knob = dev
+        self.knobs[dev.path] = dev
         log.info("Knob attached: %s (volume keys now captured)", dev.path)
 
     def _attach_keyboard(self, dev):
@@ -429,10 +450,10 @@ class Controller:
         log.info("Alt-key interface attached: %s", dev.path)
 
     def detach(self, dev, reason):
-        if dev is self.knob:
+        if self.knobs.get(dev.path) is dev:
             # Releasing Alt first: never leave a modifier logically pressed.
             self.close_switcher("knob detached")
-            self.knob = None
+            del self.knobs[dev.path]
             try:
                 dev.ungrab()
             except OSError:
@@ -483,7 +504,7 @@ class Controller:
 
         role = self.role_of(dev)
         for event in events:
-            if role == ROLE_KNOB and dev is not self.knob:
+            if role == ROLE_KNOB and self.knobs.get(dev.path) is not dev:
                 break  # detached while handling an earlier event
             if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_DROPPED:
                 if role == ROLE_KEYBOARD:
@@ -584,7 +605,7 @@ class Controller:
         """select() timeout: until the next rescan or switcher deadline."""
         now = self._clock()
         deadlines = []
-        if not self.complete:
+        if self.poll_always or not self.complete:
             deadlines.append(self._next_scan)
         if self.switcher_active and self._switcher_deadline is not None:
             deadlines.append(self._switcher_deadline)
@@ -596,6 +617,7 @@ class Controller:
 
     def run(self, udev=None):
         udev_fd = udev.fileno() if udev else None
+        self.poll_always = udev_fd is None
         self.scan()
         while True:
             fd_map = {dev.fd: dev for _, dev in self.devices()}
@@ -622,7 +644,8 @@ class Controller:
                     self.read_device(dev)
 
             self.check_timeouts()
-            if rescan or (not self.complete and self._clock() >= self._next_scan):
+            if rescan or ((self.poll_always or not self.complete)
+                          and self._clock() >= self._next_scan):
                 self.scan()
 
     def shutdown(self):

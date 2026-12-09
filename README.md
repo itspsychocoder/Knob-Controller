@@ -3,7 +3,8 @@
 Turn a keyboard's rotary knob into a GNOME window and workspace switcher on
 Wayland, with a Quick Settings toggle and USB hot-plug support.
 
-Built and tested for the LinkerFoo LF82R3 / BY Tech gaming keyboard. Other
+Built and tested for the LinkerFoo LF82R3 / BY Tech gaming keyboard, over
+USB cable and its 2.4 GHz dongle. Other
 keyboards with a volume knob work after changing a few values; see
 [Using a different keyboard](#using-a-different-keyboard).
 
@@ -100,9 +101,14 @@ Turn the knob both ways, click it, then press Alt. You get one line per key:
 
 Note down:
 
-* the interface name of the knob lines (`KNOB_NAME`)
-* the interface name of the Alt line (`KEYBOARD_NAME`)
+* the USB ID (`vendor:product`)
+* the interface name of the knob lines (`knob`)
+* the interface name of the Alt line (`keyboard`)
 * the three key names the knob sends
+
+A wireless keyboard usually shows up with a **different** USB ID and
+different names when it uses its dongle (or Bluetooth) instead of the cable.
+Repeat steps 1 and 2 for each connection type you use.
 
 **Important:** the knob interface is *grabbed* while the service runs, so
 everything else on that interface stops reaching the desktop. Most keyboards
@@ -115,16 +121,21 @@ the letters, don't use this controller as is: it would block your typing.
 At the top of `listener.py` (marked `ADAPT THIS BLOCK`):
 
 ```python
-USB_VENDOR = 0x258A          # from "258a:010c"
-USB_PRODUCT = 0x010C
-KNOB_NAME = "BY Tech Gaming Keyboard Consumer Control"
-KEYBOARD_NAME = "BY Tech Gaming Keyboard"
+DEVICES = [
+    dict(label="LF82R3 USB cable", vendor=0x258A, product=0x010C,   # "258a:010c"
+         knob="BY Tech Gaming Keyboard Consumer Control",
+         keyboard="BY Tech Gaming Keyboard"),
+    dict(label="LF82R3 2.4 GHz dongle", vendor=0x3554, product=0xFA09,
+         knob="CX 2.4G Wireless Receiver Consumer Control",
+         keyboard="CX 2.4G Wireless Receiver"),
+]
 KNOB_CLOCKWISE = ecodes.KEY_VOLUMEUP
 KNOB_COUNTERCLOCKWISE = ecodes.KEY_VOLUMEDOWN
 KNOB_CLICK = ecodes.KEY_MUTE
 ```
 
-Use the exact names `identify.py` printed and the key names from step 2,
+Replace the entries with your own: one `dict(...)` per connection type,
+with the exact names `identify.py` printed. Use the key names from step 2,
 for example `ecodes.KEY_NEXTSONG`. If the directions feel reversed, swap
 `KNOB_CLOCKWISE` and `KNOB_COUNTERCLOCKWISE`. If your knob can't be clicked,
 set `KNOB_CLICK` to any key the knob interface never sends, such as
@@ -132,8 +143,9 @@ set `KNOB_CLICK` to any key the knob interface never sends, such as
 
 ### 4. Update the udev rule and restart
 
-In `udev/70-lf82r3-knob.rules`, replace `258a` and `010c` with your IDs
-(lowercase, no `0x`), then:
+In `udev/70-lf82r3-knob.rules`, put one line per connection type with your
+IDs (lowercase, no `0x`). Without it the service isn't allowed to open the
+keyboard and keeps reporting "Keyboard disconnected". Then:
 
     sudo cp ~/knob-controller/udev/70-lf82r3-knob.rules /etc/udev/rules.d/
     sudo udevadm control --reload && sudo udevadm trigger
@@ -178,6 +190,7 @@ for details.
 |---|---|
 | Active | knob grabbed and Alt key tracked |
 | Keyboard disconnected | service running, waiting for the keyboard |
+| No permission: install the udev rule | keyboard found, but the udev rule for its USB ID is missing |
 | Active (Alt key not detected) | knob works; Alt+rotate unavailable |
 | Knob interface unavailable | knob interface missing or grabbed by another program |
 | Restarting after error… / Failed – see journal | crash; check `journalctl` |

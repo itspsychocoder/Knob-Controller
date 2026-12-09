@@ -1,5 +1,12 @@
-# Restrict access to this specific LF82R3 keyboard
+# Give the knobctl group access to the LF82R3 keyboard only (not every input
+# device).  One line per connection type; add your own IDs here when adapting
+# the controller to another keyboard (see README.md).
+
+# LF82R3 / BY Tech gaming keyboard - USB cable
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="010c", GROUP="knobctl", MODE="0660"
+
+# LF82R3 - 2.4 GHz wireless dongle ("CX 2.4G Wireless Receiver")
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="fa09", GROUP="knobctl", MODE="0660"
 
 # Virtual keyboard access
 KERNEL=="uinput", GROUP="knobctl", MODE="0660"
